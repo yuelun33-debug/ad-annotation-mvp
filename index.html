@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>广告物料结构尺寸标注工具 MVP</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark">MVP</span>
+        <h1>广告物料结构尺寸标注工具</h1>
+      </div>
+      <div class="toolbar-actions">
+        <label class="button primary" for="imageInput">上传图片</label>
+        <input id="imageInput" type="file" accept="image/*" hidden />
+        <button id="clearProjectBtn" type="button">清空项目</button>
+        <button id="undoBtn" type="button">撤销框选</button>
+        <button id="clearStructuresBtn" type="button">清空框选</button>
+        <button id="generateBtn" type="button" class="strong">生成标注图</button>
+        <button id="exportPngBtn" type="button">导出 PNG</button>
+        <button id="exportSvgBtn" type="button">导出 SVG</button>
+        <button id="exportPdfBtn" type="button">导出 PDF</button>
+      </div>
+    </header>
+
+    <main class="app-shell">
+      <section class="canvas-panel" aria-label="效果图画布区">
+        <div class="panel-title">
+          <div>
+            <h2>效果图画布</h2>
+            <p>上传图片后，请用鼠标框选主体结构，例如背景板、地台、门头、立柱、装饰件。系统会根据框选区域生成三视图和尺寸标注。</p>
+          </div>
+          <button id="aiAssistBtn" type="button" class="ghost">AI 辅助识别</button>
+        </div>
+        <div class="canvas-tool-tabs" aria-label="annotation tools">
+          <button id="toolStructure" type="button" class="is-active" data-tool="structure">结构框选</button>
+          <button id="toolMeasurement" type="button" data-tool="measurement">尺寸线标注</button>
+          <button id="toolText" type="button" data-tool="text">文字注释</button>
+        </div>
+        <div id="canvasStage" class="canvas-stage">
+          <canvas id="mainCanvas" width="960" height="620"></canvas>
+          <div id="emptyCanvasHint" class="empty-hint">
+            <strong>上传一张平面效果图开始</strong>
+            <span>支持堆头、展架、立牌、陈列盒等广告物料效果图。</span>
+          </div>
+        </div>
+        <div class="canvas-footer">
+          <span id="canvasStatus">未上传图片</span>
+          <span>删除选中结构：Delete / Backspace</span>
+        </div>
+      </section>
+
+      <aside class="side-panel" aria-label="参数与结构管理区">
+        <section class="settings-card">
+          <h2>物料参数</h2>
+          <label>
+            <span>物料类型</span>
+            <select id="materialType">
+              <option>堆头</option>
+              <option>展架</option>
+              <option>立牌</option>
+              <option>陈列盒</option>
+              <option>异形装置</option>
+              <option>其他</option>
+            </select>
+          </label>
+          <div class="input-grid">
+            <label>
+              <span>总宽 mm</span>
+              <input id="totalWidth" type="number" min="1" value="1000" />
+            </label>
+            <label>
+              <span>总高 mm</span>
+              <input id="totalHeight" type="number" min="1" value="1800" />
+            </label>
+            <label>
+              <span>总深 mm</span>
+              <input id="totalDepth" type="number" min="1" value="400" />
+            </label>
+            <label>
+              <span>板厚 mm</span>
+              <input id="boardThickness" type="number" min="1" value="5" />
+            </label>
+          </div>
+          <p class="small-note">尺寸按图片显示宽高换算，修改总尺寸后自动更新全部结构。</p>
+        </section>
+
+        <section class="settings-card">
+          <h2>标注设置</h2>
+          <div id="annotationControls" class="annotation-controls">
+            <label>
+              <span>单位</span>
+              <select id="annotationUnit">
+                <option value="mm">mm</option>
+                <option value="cm">cm</option>
+                <option value="m">m</option>
+              </select>
+            </label>
+            <label>
+              <span>标注显示格式</span>
+              <select id="annotationFormat">
+                <option value="只显示尺寸">只显示尺寸</option>
+                <option value="名称 + 尺寸">显示名称 + 尺寸</option>
+                <option value="编号 + 名称 + 尺寸" selected>显示编号 + 名称 + 尺寸</option>
+              </select>
+            </label>
+            <label class="checkbox-line">
+              <input id="showTotalDimensions" type="checkbox" checked />
+              <span>显示总尺寸</span>
+            </label>
+            <label class="checkbox-line">
+              <input id="showStructureDimensions" type="checkbox" checked />
+              <span>显示结构尺寸</span>
+            </label>
+            <label class="checkbox-line">
+              <input id="showStructureNames" type="checkbox" checked />
+              <span>显示结构名称</span>
+            </label>
+            <label class="checkbox-line">
+              <input id="showStructureNumbers" type="checkbox" checked />
+              <span>显示编号</span>
+            </label>
+          </div>
+        </section>
+
+        <section class="settings-card">
+          <div class="section-row">
+            <h2>结构列表</h2>
+            <span id="structureCount" class="count-badge">0</span>
+          </div>
+          <div id="structureList" class="structure-list"></div>
+        </section>
+
+        <section id="editorPanel" class="settings-card editor-panel is-disabled">
+          <h2>结构编辑</h2>
+          <div id="noSelectionHint" class="editor-empty">请选择一个结构区域。</div>
+          <div id="editorFields" class="editor-fields">
+            <label>
+              <span>名称</span>
+              <input id="editName" type="text" />
+            </label>
+            <label>
+              <span>类型</span>
+              <select id="editType"></select>
+            </label>
+            <label>
+              <span>备注</span>
+              <textarea id="editNote" rows="3"></textarea>
+            </label>
+            <label class="checkbox-line">
+              <input id="editLocked" type="checkbox" />
+              <span>锁定位置与尺寸</span>
+            </label>
+            <label class="checkbox-line">
+              <input id="editVisible" type="checkbox" />
+              <span>显示在输出图中</span>
+            </label>
+          </div>
+        </section>
+
+        <section class="settings-card">
+          <div class="section-row">
+            <h2>尺寸线列表</h2>
+            <span id="measurementCount" class="count-badge">0</span>
+          </div>
+          <div id="measurementList" class="structure-list"></div>
+        </section>
+
+        <section id="measurementEditorPanel" class="settings-card editor-panel is-disabled">
+          <h2>尺寸线编辑</h2>
+          <div id="noMeasurementHint" class="editor-empty">请选择一条尺寸线。</div>
+          <div id="measurementEditorFields" class="editor-fields">
+            <label>
+              <span>名称</span>
+              <input id="editMeasurementName" type="text" />
+            </label>
+            <label>
+              <span>尺寸数值</span>
+              <input id="editMeasurementValue" type="number" min="0" step="0.1" placeholder="留空使用估算值" />
+            </label>
+            <label>
+              <span>单位</span>
+              <select id="editMeasurementUnit">
+                <option value="mm">mm</option>
+                <option value="cm">cm</option>
+                <option value="m">m</option>
+              </select>
+            </label>
+            <label>
+              <span>备注</span>
+              <textarea id="editMeasurementNote" rows="3"></textarea>
+            </label>
+            <label class="checkbox-line">
+              <input id="editMeasurementVisible" type="checkbox" checked />
+              <span>显示在输出图中</span>
+            </label>
+          </div>
+        </section>
+      </aside>
+    </main>
+
+    <section class="results-panel" aria-label="生成结果区">
+      <div class="panel-title">
+        <div>
+          <h2>生成结果</h2>
+          <p>包含标注原图、正视图、侧视图、俯视图，可导出给工厂沟通。</p>
+        </div>
+        <div class="zoom-controls" aria-label="预览缩放">
+          <button id="zoomOutBtn" type="button">-</button>
+          <span id="zoomValue">100%</span>
+          <button id="zoomInBtn" type="button">+</button>
+          <button id="zoomResetBtn" type="button">重置</button>
+          <button id="zoomFitBtn" type="button">适应宽度</button>
+        </div>
+      </div>
+      <div class="results-viewport">
+      <div id="resultsGrid" class="results-grid">
+        <article class="result-card">
+          <div class="result-card-head">
+            <h3>标注后的原图</h3>
+            <button type="button" class="preview-open" data-view="annotatedCanvas">放大查看</button>
+          </div>
+          <canvas id="annotatedCanvas" width="700" height="480"></canvas>
+          <p class="view-note">基于上传图片和手动框选结构生成</p>
+        </article>
+        <article class="result-card">
+          <div class="result-card-head">
+            <h3>正视图</h3>
+            <button type="button" class="preview-open" data-view="frontCanvas">放大查看</button>
+          </div>
+          <canvas id="frontCanvas" width="700" height="480"></canvas>
+          <p class="view-note">基于原图框选结构的相对位置生成</p>
+        </article>
+        <article class="result-card">
+          <div class="result-card-head">
+            <h3>侧视图</h3>
+            <button type="button" class="preview-open" data-view="sideCanvas">放大查看</button>
+          </div>
+          <canvas id="sideCanvas" width="700" height="480"></canvas>
+          <p class="view-note">基于结构类型和深度参数生成示意</p>
+        </article>
+        <article class="result-card">
+          <div class="result-card-head">
+            <h3>俯视图</h3>
+            <button type="button" class="preview-open" data-view="topCanvas">放大查看</button>
+          </div>
+          <canvas id="topCanvas" width="700" height="480"></canvas>
+          <p class="view-note">基于结构类型和深度参数生成示意</p>
+        </article>
+      </div>
+      </div>
+    </section>
+
+    <div id="typePopover" class="type-popover" hidden>
+      <label>
+        <span>结构类型</span>
+        <select id="newStructureType"></select>
+      </label>
+      <button id="confirmTypeBtn" type="button" class="primary">确定</button>
+    </div>
+
+    <div id="previewModal" class="preview-modal" hidden>
+      <div class="preview-dialog">
+        <div class="preview-header">
+          <h2 id="previewModalTitle">预览大图</h2>
+          <button id="closePreviewModal" type="button">关闭</button>
+        </div>
+        <img id="previewModalImage" alt="预览大图" />
+      </div>
+    </div>
+
+    <script src="app.js"></script>
+  </body>
+</html>
