@@ -128,6 +128,9 @@ const elements = {
   editMeasurementUnit: document.getElementById("editMeasurementUnit"),
   editMeasurementNote: document.getElementById("editMeasurementNote"),
   editMeasurementVisible: document.getElementById("editMeasurementVisible"),
+  editMeasurementCalibration: document.getElementById("editMeasurementCalibration"),
+  editMeasurementCalibrationValue: document.getElementById("editMeasurementCalibrationValue"),
+  calibrationStatus: document.getElementById("calibrationStatus"),
   annotatedCanvas: document.getElementById("annotatedCanvas"),
   frontCanvas: document.getElementById("frontCanvas"),
   sideCanvas: document.getElementById("sideCanvas"),
@@ -170,7 +173,9 @@ let interaction = {
   measurementPreviewPoint: null,
   draftMeasurementOrientation: "free",
   snapHintPoint: null,
-  activeMeasurementHandle: null
+  activeMeasurementHandle: null,
+  activeMeasurementLabelStartOffsetX: 0,
+  activeMeasurementLabelStartOffsetY: 0
 };
 
 function initializeApp() {
@@ -314,6 +319,8 @@ function bindEvents() {
   elements.editMeasurementUnit.addEventListener("change", updateMeasurementFromEditor);
   elements.editMeasurementNote.addEventListener("input", updateMeasurementFromEditor);
   elements.editMeasurementVisible.addEventListener("change", updateMeasurementFromEditor);
+  elements.editMeasurementCalibration.addEventListener("change", updateMeasurementFromEditor);
+  elements.editMeasurementCalibrationValue.addEventListener("input", updateMeasurementFromEditor);
 }
 
 function setActiveTool(tool) {
@@ -747,8 +754,50 @@ function logStructureDebug(structure) {
   });
 }
 
+function ensureMeasurementCalibrationFields(measurement) {
+  if (typeof measurement.isCalibration !== "boolean") measurement.isCalibration = false;
+  if (!Number.isFinite(measurement.calibrationValueMm) || measurement.calibrationValueMm <= 0) {
+    measurement.calibrationValueMm = null;
+  }
+}
+
+function getMeasurementPixelLength(measurement) {
+  const width = projectState.image.naturalWidth || projectState.image.displayWidth || elements.mainCanvas.width || 1;
+  const height = projectState.image.naturalHeight || projectState.image.displayHeight || elements.mainCanvas.height || 1;
+  const dx = (measurement.endXRatio - measurement.startXRatio) * width;
+  const dy = (measurement.endYRatio - measurement.startYRatio) * height;
+  return Math.sqrt(dx * dx + dy * dy);
+}
+
+function getCalibrationMeasurement() {
+  return projectState.measurements.find((measurement) => {
+    ensureMeasurementCalibrationFields(measurement);
+    return measurement.isCalibration && measurement.calibrationValueMm > 0;
+  }) || null;
+}
+
+function getCalibrationScale() {
+  const calibration = getCalibrationMeasurement();
+  if (!calibration) return null;
+  const pixelLength = getMeasurementPixelLength(calibration);
+  if (!Number.isFinite(pixelLength) || pixelLength <= 0) return null;
+  return {
+    measurement: calibration,
+    mmPerPixel: calibration.calibrationValueMm / pixelLength,
+    valueMm: calibration.calibrationValueMm
+  };
+}
+
 function calculateMeasurementLength(measurement) {
+  ensureMeasurementCalibrationFields(measurement);
   measurement.orientation = measurement.orientation || "free";
+  if (measurement.isCalibration && measurement.calibrationValueMm > 0) {
+    return Math.round(measurement.calibrationValueMm);
+  }
+  const calibrationScale = getCalibrationScale();
+  if (calibrationScale) {
+    return Math.round(getMeasurementPixelLength(measurement) * calibrationScale.mmPerPixel);
+  }
   const dxMm = (measurement.endXRatio - measurement.startXRatio) * projectState.dimensions.totalWidth;
   const dyMm = (measurement.endYRatio - measurement.startYRatio) * projectState.dimensions.totalHeight;
   if (measurement.orientation === "horizontal") return Math.round(Math.abs(dxMm));
@@ -757,6 +806,13 @@ function calculateMeasurementLength(measurement) {
 }
 
 function getMeasurementDisplayValue(measurement) {
+  ensureMeasurementCalibrationFields(measurement);
+  if (measurement.isCalibration && measurement.calibrationValueMm > 0) {
+    return {
+      valueMm: measurement.calibrationValueMm,
+      isManual: true
+    };
+  }
   const valueMm = Number.isFinite(measurement.manualValueMm) && measurement.manualValueMm > 0
     ? measurement.manualValueMm
     : measurement.estimatedValueMm;
@@ -773,11 +829,13 @@ function formatMeasurementValue(valueMm, unit) {
 }
 
 function formatMeasurementLabel(measurement) {
+  ensureMeasurementCalibrationFields(measurement);
   const display = getMeasurementDisplayValue(measurement);
   const prefix = display.isManual ? "" : "约 ";
+  const calibrationPrefix = measurement.isCalibration ? "[基准] " : "";
   const name = measurement.name ? `${measurement.name} ` : "";
   const orientationTag = getMeasurementOrientationTag(measurement.orientation);
-  return `${name}${orientationTag}${prefix}${formatMeasurementValue(display.valueMm, measurement.unit || projectState.annotationSettings.unit)}`;
+  return `${calibrationPrefix}${name}${orientationTag}${prefix}${formatMeasurementValue(display.valueMm, measurement.unit || projectState.annotationSettings.unit)}`;
 }
 
 function getMeasurementOrientationTag(orientation) {
@@ -797,8 +855,56 @@ function getMeasurementPoints(measurement, imageBox) {
   };
 }
 
+function ensureMeasurementLabelOffset(measurement) {
+  if (!Number.isFinite(measurement.labelOffsetX)) measurement.labelOffsetX = 0;
+  if (!Number.isFinite(measurement.labelOffsetY)) measurement.labelOffsetY = -22;
+}
+
+function getMeasurementLabelOffset(measurement, imageBox, options = {}) {
+  ensureMeasurementLabelOffset(measurement);
+  const sourceBox = getMainCanvasImageBox();
+  const boxWidth = imageBox.width ?? imageBox.w;
+  const boxHeight = imageBox.height ?? imageBox.h;
+  let scaleX = boxWidth / Math.max(1, sourceBox.width);
+  let scaleY = boxHeight / Math.max(1, sourceBox.height);
+
+  if (options.bounds) {
+    scaleX = boxWidth / Math.max(1, options.bounds.width * sourceBox.width);
+    scaleY = boxHeight / Math.max(1, options.bounds.height * sourceBox.height);
+  }
+
+  return {
+    x: measurement.labelOffsetX * scaleX,
+    y: measurement.labelOffsetY * scaleY
+  };
+}
+
+function getMeasurementLabelBox(context, measurement, imageBox, options = {}) {
+  ensureMeasurementLabelOffset(measurement);
+  const points = options.bounds
+    ? getMeasurementPointsInBounds(measurement, imageBox, options.bounds)
+    : getMeasurementPoints(measurement, imageBox);
+  const labelOffset = getMeasurementLabelOffset(measurement, imageBox, options);
+  const label = formatMeasurementLabel(measurement);
+  context.save();
+  context.font = "700 12px Microsoft YaHei, Arial";
+  const textWidth = context.measureText(label).width;
+  context.restore();
+  const midX = (points.startX + points.endX) / 2;
+  const midY = (points.startY + points.endY) / 2;
+  return {
+    x: midX + labelOffset.x - textWidth / 2 - 5,
+    y: midY + labelOffset.y,
+    width: textWidth + 10,
+    height: 18,
+    textX: midX + labelOffset.x - textWidth / 2,
+    textY: midY + labelOffset.y + 13
+  };
+}
+
 function drawMeasurementLine(context, measurement, imageBox, options = {}) {
   if (!measurement.visible) return;
+  ensureMeasurementLabelOffset(measurement);
 
   const points = options.bounds
     ? getMeasurementPointsInBounds(measurement, imageBox, options.bounds)
@@ -811,8 +917,7 @@ function drawMeasurementLine(context, measurement, imageBox, options = {}) {
   const ny = dx / length;
   const tick = 8;
   const label = formatMeasurementLabel(measurement);
-  const midX = (points.startX + points.endX) / 2;
-  const midY = (points.startY + points.endY) / 2;
+  const labelBox = getMeasurementLabelBox(context, measurement, imageBox, options);
 
   context.save();
   context.strokeStyle = "#cc3344";
@@ -828,15 +933,12 @@ function drawMeasurementLine(context, measurement, imageBox, options = {}) {
   context.stroke();
 
   context.font = "700 12px Microsoft YaHei, Arial";
-  const textWidth = context.measureText(label).width;
-  const labelX = midX - textWidth / 2 - 5;
-  const labelY = midY - 22;
-  context.fillStyle = "rgba(255, 255, 255, 0.86)";
-  context.fillRect(labelX, labelY, textWidth + 10, 18);
-  context.strokeStyle = "rgba(204, 51, 68, 0.35)";
-  context.strokeRect(labelX, labelY, textWidth + 10, 18);
+  context.fillStyle = selected || measurement.isCalibration ? "rgba(255, 248, 248, 0.94)" : "rgba(255, 255, 255, 0.86)";
+  context.fillRect(labelBox.x, labelBox.y, labelBox.width, labelBox.height);
+  context.strokeStyle = selected || measurement.isCalibration ? "rgba(204, 51, 68, 0.78)" : "rgba(204, 51, 68, 0.35)";
+  context.strokeRect(labelBox.x, labelBox.y, labelBox.width, labelBox.height);
   context.fillStyle = "#cc3344";
-  context.fillText(label, labelX + 5, labelY + 13);
+  context.fillText(label, labelBox.textX, labelBox.textY);
 
   if (selected && options.handles !== false) {
     drawMeasurementHandle(context, points.startX, points.startY);
@@ -871,6 +973,10 @@ function createMeasurementFromPoints(startPoint, endPoint, orientation = project
     endYRatio: endRatios.yRatio,
     estimatedValueMm: 0,
     manualValueMm: null,
+    isCalibration: false,
+    calibrationValueMm: null,
+    labelOffsetX: 0,
+    labelOffsetY: -22,
     unit: projectState.annotationSettings.unit,
     note: "",
     visible: true,
@@ -1100,7 +1206,7 @@ function handleCanvasMouseDown(event) {
 
 function handleCanvasMouseMove(event) {
   const point = getCanvasPoint(event);
-  if (projectState.activeTool === "measurement" && interaction.mode !== "measurement-resize") {
+  if (projectState.activeTool === "measurement" && interaction.mode !== "measurement-resize" && interaction.mode !== "measurement-label-drag") {
     const snappedPoint = event.shiftKey ? point : getSnappedPoint(point);
     interaction.snapHintPoint = snappedPoint.snapped ? snappedPoint : null;
     if (interaction.measurementStart) {
@@ -1125,6 +1231,19 @@ function handleCanvasMouseMove(event) {
     const measurement = getSelectedMeasurement();
     if (!measurement) return;
     updateMeasurementEndpointFromCanvas(measurement, interaction.activeMeasurementHandle, point, { shiftKey: event.shiftKey });
+    updateAllMeasurementLengths();
+    renderCanvas();
+    renderMeasurementList();
+    renderMeasurementEditor();
+    generateAllViews();
+    return;
+  }
+
+  if (interaction.mode === "measurement-label-drag") {
+    const measurement = getSelectedMeasurement();
+    if (!measurement) return;
+    measurement.labelOffsetX = interaction.activeMeasurementLabelStartOffsetX + point.x - interaction.startX;
+    measurement.labelOffsetY = interaction.activeMeasurementLabelStartOffsetY + point.y - interaction.startY;
     renderCanvas();
     renderMeasurementList();
     renderMeasurementEditor();
@@ -1158,7 +1277,7 @@ function handleCanvasMouseMove(event) {
 }
 
 function handleCanvasMouseUp() {
-  if (interaction.mode === "measurement-resize") {
+  if (interaction.mode === "measurement-resize" || interaction.mode === "measurement-label-drag") {
     interaction.mode = "idle";
     interaction.activeMeasurementHandle = null;
     return;
@@ -1179,8 +1298,20 @@ function handleCanvasMouseUp() {
 }
 
 function handleMeasurementMouseDown(point, event) {
+  const directHit = hitTestMeasurement(point.x, point.y);
+  if (directHit.measurement && directHit.handle === "label") {
+    selectMeasurement(directHit.measurement.id);
+    ensureMeasurementLabelOffset(directHit.measurement);
+    interaction.mode = "measurement-label-drag";
+    interaction.startX = point.x;
+    interaction.startY = point.y;
+    interaction.activeMeasurementLabelStartOffsetX = directHit.measurement.labelOffsetX;
+    interaction.activeMeasurementLabelStartOffsetY = directHit.measurement.labelOffsetY;
+    return;
+  }
+
   if (event.altKey) {
-    const hit = hitTestMeasurement(point.x, point.y);
+    const hit = directHit;
     if (!hit.measurement) return;
     selectMeasurement(hit.measurement.id);
     if (hit.handle) {
@@ -1506,6 +1637,7 @@ function renderMeasurementEditor() {
   elements.measurementEditorPanel.classList.toggle("is-disabled", !selected);
   if (!selected) return;
 
+  ensureMeasurementCalibrationFields(selected);
   elements.editMeasurementName.value = selected.name;
   elements.editMeasurementValue.value = Number.isFinite(selected.manualValueMm) && selected.manualValueMm > 0
     ? convertMmToUnitValue(selected.manualValueMm, selected.unit)
@@ -1513,12 +1645,18 @@ function renderMeasurementEditor() {
   elements.editMeasurementUnit.value = selected.unit || projectState.annotationSettings.unit;
   elements.editMeasurementNote.value = selected.note || "";
   elements.editMeasurementVisible.checked = selected.visible;
+  elements.editMeasurementCalibration.checked = selected.isCalibration;
+  elements.editMeasurementCalibrationValue.disabled = !selected.isCalibration;
+  elements.editMeasurementCalibrationValue.value = selected.calibrationValueMm || "";
+  elements.calibrationStatus.textContent = getCalibrationStatusText();
 }
 
 function updateMeasurementFromEditor() {
   const selected = getSelectedMeasurement();
   if (!selected) return;
 
+  const wantsCalibration = elements.editMeasurementCalibration.checked;
+  const calibrationValue = Number(elements.editMeasurementCalibrationValue.value);
   selected.name = elements.editMeasurementName.value.trim() || selected.name;
   selected.unit = elements.editMeasurementUnit.value;
   selected.note = elements.editMeasurementNote.value;
@@ -1527,7 +1665,22 @@ function updateMeasurementFromEditor() {
   selected.manualValueMm = Number.isFinite(manualValue) && manualValue > 0
     ? convertUnitValueToMm(manualValue, selected.unit)
     : null;
-  selected.estimatedValueMm = calculateMeasurementLength(selected);
+  if (wantsCalibration) {
+    projectState.measurements.forEach((measurement) => {
+      if (measurement.id !== selected.id) {
+        measurement.isCalibration = false;
+        measurement.calibrationValueMm = null;
+      }
+    });
+    selected.isCalibration = true;
+    selected.calibrationValueMm = Number.isFinite(calibrationValue) && calibrationValue > 0
+      ? calibrationValue
+      : selected.manualValueMm || selected.estimatedValueMm || null;
+  } else {
+    selected.isCalibration = false;
+    selected.calibrationValueMm = null;
+  }
+  updateAllMeasurementLengths();
   renderCanvas();
   renderMeasurementList();
   renderMeasurementEditor();
@@ -1544,6 +1697,12 @@ function convertMmToUnitValue(valueMm, unit) {
   if (unit === "cm") return Number((valueMm / 10).toFixed(1));
   if (unit === "m") return Number((valueMm / 1000).toFixed(2));
   return Math.round(valueMm);
+}
+
+function getCalibrationStatusText() {
+  const calibration = getCalibrationMeasurement();
+  if (!calibration) return "当前使用总宽/总高进行粗略估算。";
+  return `当前使用校准线估算尺寸：${Math.round(calibration.calibrationValueMm)} mm`;
 }
 
 function ensureSelectOption(select, value) {
@@ -1593,6 +1752,7 @@ function deleteStructure(id) {
 function deleteMeasurement(id) {
   projectState.measurements = projectState.measurements.filter((measurement) => measurement.id !== id);
   if (projectState.selectedMeasurementId === id) projectState.selectedMeasurementId = null;
+  updateAllMeasurementLengths();
   renderCanvas();
   renderMeasurementList();
   renderMeasurementEditor();
@@ -1734,6 +1894,10 @@ function hitTestMeasurement(x, y) {
   for (let index = projectState.measurements.length - 1; index >= 0; index -= 1) {
     const measurement = projectState.measurements[index];
     const points = getMeasurementPoints(measurement, imageBox);
+    const labelBox = getMeasurementLabelBox(mainContext, measurement, imageBox);
+    if (pointInRect(x, y, labelBox)) {
+      return { measurement, handle: "label" };
+    }
     if (distanceBetweenPoints(x, y, points.startX, points.startY) <= 10) {
       return { measurement, handle: "start" };
     }
@@ -1816,6 +1980,8 @@ function generateAllViews() {
 function updateAllMeasurementLengths() {
   projectState.measurements.forEach((measurement) => {
     measurement.orientation = measurement.orientation || "free";
+    ensureMeasurementCalibrationFields(measurement);
+    ensureMeasurementLabelOffset(measurement);
     measurement.estimatedValueMm = calculateMeasurementLength(measurement);
   });
 }
@@ -2697,6 +2863,7 @@ function svgStructure(x, y, w, h, structure, index) {
 }
 
 function svgMeasurementLine(measurement, drawing, bounds = null) {
+  ensureMeasurementLabelOffset(measurement);
   const points = bounds
     ? getMeasurementPointsInBounds(measurement, drawing, bounds)
     : getMeasurementPoints(measurement, drawing);
@@ -2709,12 +2876,15 @@ function svgMeasurementLine(measurement, drawing, bounds = null) {
   const label = escapeXML(formatMeasurementLabel(measurement));
   const midX = (points.startX + points.endX) / 2;
   const midY = (points.startY + points.endY) / 2;
+  const labelOffset = getMeasurementLabelOffset(measurement, drawing, bounds ? { bounds } : {});
+  const labelCenterX = midX + labelOffset.x;
+  const labelY = midY + labelOffset.y;
   return `
     <line x1="${points.startX.toFixed(1)}" y1="${points.startY.toFixed(1)}" x2="${points.endX.toFixed(1)}" y2="${points.endY.toFixed(1)}" stroke="#cc3344" stroke-width="2"/>
     <line x1="${(points.startX - nx * tick).toFixed(1)}" y1="${(points.startY - ny * tick).toFixed(1)}" x2="${(points.startX + nx * tick).toFixed(1)}" y2="${(points.startY + ny * tick).toFixed(1)}" stroke="#cc3344" stroke-width="2"/>
     <line x1="${(points.endX - nx * tick).toFixed(1)}" y1="${(points.endY - ny * tick).toFixed(1)}" x2="${(points.endX + nx * tick).toFixed(1)}" y2="${(points.endY + ny * tick).toFixed(1)}" stroke="#cc3344" stroke-width="2"/>
-    <rect x="${(midX - 70).toFixed(1)}" y="${(midY - 24).toFixed(1)}" width="140" height="18" fill="rgba(255,255,255,0.86)" stroke="rgba(204,51,68,0.35)"/>
-    <text x="${midX.toFixed(1)}" y="${(midY - 11).toFixed(1)}" text-anchor="middle" font-size="12" font-weight="700" fill="#cc3344">${label}</text>
+    <rect x="${(labelCenterX - 70).toFixed(1)}" y="${labelY.toFixed(1)}" width="140" height="18" fill="rgba(255,255,255,0.86)" stroke="rgba(204,51,68,0.35)"/>
+    <text x="${labelCenterX.toFixed(1)}" y="${(labelY + 13).toFixed(1)}" text-anchor="middle" font-size="12" font-weight="700" fill="#cc3344">${label}</text>
   `;
 }
 

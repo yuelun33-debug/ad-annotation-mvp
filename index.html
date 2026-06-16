@@ -236,6 +236,17 @@
               <input id="editMeasurementVisible" type="checkbox" checked />
               <span>显示在输出图中</span>
             </label>
+            <div class="calibration-fields">
+              <label class="checkbox-line">
+                <input id="editMeasurementCalibration" type="checkbox" />
+                <span>设为校准基准线</span>
+              </label>
+              <label>
+                <span>基准真实尺寸 mm</span>
+                <input id="editMeasurementCalibrationValue" type="number" min="0" step="0.1" disabled />
+              </label>
+              <div id="calibrationStatus" class="calibration-status">当前使用总宽/总高进行粗略估算。</div>
+            </div>
           </div>
         </section>
       </aside>
@@ -333,6 +344,6 @@
       </div>
     </div>
 
-    <script src="app.js?v=6"></script>
+    <script src="app.js?v=9"></script>
   </body>
 </html>

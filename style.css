@@ -407,6 +407,21 @@ textarea:focus {
   width: auto;
 }
 
+.calibration-fields {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.calibration-status {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .results-panel {
   margin: 0 16px 18px;
   padding: 14px;
