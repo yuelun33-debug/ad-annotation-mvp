@@ -21,12 +21,15 @@ const STRUCTURE_TYPES = [
 const HANDLE_SIZE = 9;
 const MIN_STRUCTURE_SIZE = 14;
 const STORAGE_KEY = "adAnnotationMvpProjectState";
+const SETTINGS_VERSION = 3;
 const DECORATIVE_TYPES = ["花艺装饰", "灯箱 / 发光字", "拍照区", "非生产装饰件", "装饰件", "其他"];
 const VERTICAL_TYPES = ["侧板", "立柱", "背景板", "主体面板", "门头", "顶牌", "支撑板"];
 const BASE_TYPES = ["底座", "地台 / 地贴", "地台", "地贴"];
 const SHELF_TYPES = ["层板"];
 
 let previewScale = 1;
+let currentPngExportDataUrl = "";
+let currentPngExportFilename = "";
 
 const projectState = {
   image: {
@@ -46,14 +49,23 @@ const projectState = {
   annotationSettings: {
     unit: "mm",
     displayFormat: "编号 + 名称 + 尺寸",
-    showTotalDimensions: true,
+    showTotalDimensions: false,
     showStructureDimensions: true,
     showStructureNames: true,
-    showStructureNumbers: true
+    showStructureNumbers: true,
+    showMeasurementsInViews: false,
+    showFrontImageReference: false
+  },
+  exportSettings: {
+    includeAnnotated: true,
+    includeFront: false,
+    includeSide: false,
+    includeTop: false
   },
   structures: [],
   measurements: [],
   activeTool: "structure",
+  measurementOrientation: "free",
   selectedStructureId: null,
   selectedMeasurementId: null
 };
@@ -71,6 +83,9 @@ const elements = {
   toolStructure: document.getElementById("toolStructure"),
   toolMeasurement: document.getElementById("toolMeasurement"),
   toolText: document.getElementById("toolText"),
+  measurementModeFree: document.getElementById("measurementModeFree"),
+  measurementModeHorizontal: document.getElementById("measurementModeHorizontal"),
+  measurementModeVertical: document.getElementById("measurementModeVertical"),
   canvasStage: document.getElementById("canvasStage"),
   mainCanvas: document.getElementById("mainCanvas"),
   emptyCanvasHint: document.getElementById("emptyCanvasHint"),
@@ -87,6 +102,15 @@ const elements = {
   showStructureDimensions: document.getElementById("showStructureDimensions"),
   showStructureNames: document.getElementById("showStructureNames"),
   showStructureNumbers: document.getElementById("showStructureNumbers"),
+  showMeasurementsInViews: document.getElementById("showMeasurementsInViews"),
+  showFrontImageReference: document.getElementById("showFrontImageReference"),
+  exportControls: document.getElementById("exportControls"),
+  includeAnnotated: document.getElementById("includeAnnotated"),
+  includeFront: document.getElementById("includeFront"),
+  includeSide: document.getElementById("includeSide"),
+  includeTop: document.getElementById("includeTop"),
+  exportAnnotatedOnlyBtn: document.getElementById("exportAnnotatedOnlyBtn"),
+  exportFullViewsBtn: document.getElementById("exportFullViewsBtn"),
   structureCount: document.getElementById("structureCount"),
   structureList: document.getElementById("structureList"),
   measurementCount: document.getElementById("measurementCount"),
@@ -109,6 +133,7 @@ const elements = {
   sideCanvas: document.getElementById("sideCanvas"),
   topCanvas: document.getElementById("topCanvas"),
   resultsGrid: document.getElementById("resultsGrid"),
+  toggleAuxViewsBtn: document.getElementById("toggleAuxViewsBtn"),
   zoomOutBtn: document.getElementById("zoomOutBtn"),
   zoomInBtn: document.getElementById("zoomInBtn"),
   zoomResetBtn: document.getElementById("zoomResetBtn"),
@@ -118,6 +143,12 @@ const elements = {
   previewModalTitle: document.getElementById("previewModalTitle"),
   previewModalImage: document.getElementById("previewModalImage"),
   closePreviewModal: document.getElementById("closePreviewModal"),
+  pngExportModal: document.getElementById("pngExportModal"),
+  pngExportPreview: document.getElementById("pngExportPreview"),
+  downloadPngLink: document.getElementById("downloadPngLink"),
+  pngDownloadStatus: document.getElementById("pngDownloadStatus"),
+  regeneratePngBtn: document.getElementById("regeneratePngBtn"),
+  closePngExportModal: document.getElementById("closePngExportModal"),
   typePopover: document.getElementById("typePopover"),
   newStructureType: document.getElementById("newStructureType"),
   confirmTypeBtn: document.getElementById("confirmTypeBtn")
@@ -137,6 +168,7 @@ let interaction = {
   pendingStructure: null,
   measurementStart: null,
   measurementPreviewPoint: null,
+  draftMeasurementOrientation: "free",
   snapHintPoint: null,
   activeMeasurementHandle: null
 };
@@ -147,6 +179,7 @@ function initializeApp() {
   if (restoreProjectState()) return;
   resizeMainCanvas();
   renderAnnotationControls();
+  renderExportSettings();
   applyPreviewZoom();
   renderCanvas();
   renderStructureList();
@@ -184,6 +217,9 @@ function bindEvents() {
   [elements.toolStructure, elements.toolMeasurement, elements.toolText].forEach((button) => {
     button.addEventListener("click", () => setActiveTool(button.dataset.tool));
   });
+  [elements.measurementModeFree, elements.measurementModeHorizontal, elements.measurementModeVertical].forEach((button) => {
+    button.addEventListener("click", () => setMeasurementOrientation(button.dataset.orientation));
+  });
 
   elements.materialType.addEventListener("change", (event) => {
     projectState.materialType = event.target.value;
@@ -200,21 +236,59 @@ function bindEvents() {
     elements.showTotalDimensions,
     elements.showStructureDimensions,
     elements.showStructureNames,
-    elements.showStructureNumbers
+    elements.showStructureNumbers,
+    elements.showMeasurementsInViews,
+    elements.showFrontImageReference
   ].forEach((control) => {
     control.addEventListener("change", updateAnnotationSettings);
+  });
+
+  [
+    elements.includeAnnotated,
+    elements.includeFront,
+    elements.includeSide,
+    elements.includeTop
+  ].forEach((control) => {
+    control.addEventListener("change", updateExportSettings);
+  });
+  elements.exportAnnotatedOnlyBtn.addEventListener("click", () => {
+    projectState.exportSettings = {
+      includeAnnotated: true,
+      includeFront: false,
+      includeSide: false,
+      includeTop: false
+    };
+    renderExportSettings();
+    saveProjectState();
+  });
+  elements.exportFullViewsBtn.addEventListener("click", () => {
+    projectState.exportSettings = {
+      includeAnnotated: true,
+      includeFront: true,
+      includeSide: true,
+      includeTop: true
+    };
+    renderExportSettings();
+    saveProjectState();
   });
 
   elements.zoomOutBtn.addEventListener("click", () => setPreviewScale(previewScale - 0.25));
   elements.zoomInBtn.addEventListener("click", () => setPreviewScale(previewScale + 0.25));
   elements.zoomResetBtn.addEventListener("click", () => setPreviewScale(1));
   elements.zoomFitBtn.addEventListener("click", fitPreviewToWidth);
+  elements.toggleAuxViewsBtn.addEventListener("click", toggleAuxiliaryViews);
   document.querySelectorAll(".preview-open").forEach((button) => {
     button.addEventListener("click", () => openPreviewModal(button.dataset.view));
   });
   elements.closePreviewModal.addEventListener("click", closePreviewModal);
   elements.previewModal.addEventListener("click", (event) => {
     if (event.target === elements.previewModal) closePreviewModal();
+  });
+  elements.regeneratePngBtn.addEventListener("click", openPngExportModal);
+  elements.downloadPngLink.addEventListener("click", handlePngDownloadClick);
+  elements.closePngExportModal.addEventListener("click", closePngExportModal);
+  elements.pngExportModal.addEventListener("click", (event) => {
+    if (event.target === elements.pngExportModal) closePngExportModal();
   });
 
   elements.mainCanvas.addEventListener("mousedown", handleCanvasMouseDown);
@@ -252,6 +326,7 @@ function setActiveTool(tool) {
   interaction.mode = "idle";
   interaction.measurementStart = null;
   interaction.measurementPreviewPoint = null;
+  interaction.draftMeasurementOrientation = projectState.measurementOrientation || "free";
   interaction.snapHintPoint = null;
   [elements.toolStructure, elements.toolMeasurement, elements.toolText].forEach((button) => {
     button.classList.toggle("is-active", button.dataset.tool === tool);
@@ -259,10 +334,24 @@ function setActiveTool(tool) {
   renderCanvas();
 }
 
+function setMeasurementOrientation(orientation) {
+  const nextOrientation = ["free", "horizontal", "vertical"].includes(orientation) ? orientation : "free";
+  projectState.measurementOrientation = nextOrientation;
+  [elements.measurementModeFree, elements.measurementModeHorizontal, elements.measurementModeVertical].forEach((button) => {
+    button.classList.toggle("is-active", button.dataset.orientation === nextOrientation);
+  });
+  renderCanvas();
+  saveProjectState();
+}
+
 function handleGenerateClick() {
   if (!projectState.structures.length) {
     generateAllViews();
-    alert("请先至少框选一个结构区域，再生成三视图。");
+    if (projectState.image.src) {
+      alert("当前未框选结构，三视图仅显示参考范围。");
+      return;
+    }
+    alert("请先上传图片后再生成标注图。");
     return;
   }
 
@@ -273,6 +362,7 @@ function saveProjectState() {
   try {
     if (typeof localStorage === "undefined") return;
     const snapshot = {
+      settingsVersion: SETTINGS_VERSION,
       image: {
         src: projectState.image.src,
         naturalWidth: projectState.image.naturalWidth,
@@ -281,9 +371,11 @@ function saveProjectState() {
       materialType: projectState.materialType,
       dimensions: projectState.dimensions,
       annotationSettings: projectState.annotationSettings,
+      exportSettings: projectState.exportSettings,
       structures: projectState.structures,
       measurements: projectState.measurements,
-      activeTool: projectState.activeTool
+      activeTool: projectState.activeTool,
+      measurementOrientation: projectState.measurementOrientation
     };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
   } catch (error) {
@@ -310,9 +402,16 @@ function restoreProjectState() {
     projectState.materialType = saved.materialType || "堆头";
     projectState.dimensions = { ...projectState.dimensions, ...(saved.dimensions || {}) };
     projectState.annotationSettings = { ...projectState.annotationSettings, ...(saved.annotationSettings || {}) };
+    if ((saved.settingsVersion || 1) < SETTINGS_VERSION) {
+      projectState.annotationSettings.showTotalDimensions = false;
+      projectState.annotationSettings.showMeasurementsInViews = false;
+      projectState.annotationSettings.showFrontImageReference = false;
+    }
+    projectState.exportSettings = { ...projectState.exportSettings, ...(saved.exportSettings || {}) };
     projectState.structures = Array.isArray(saved.structures) ? saved.structures : [];
     projectState.measurements = Array.isArray(saved.measurements) ? saved.measurements : [];
     projectState.activeTool = saved.activeTool || "structure";
+    projectState.measurementOrientation = saved.measurementOrientation || "free";
     projectState.selectedStructureId = null;
     projectState.selectedMeasurementId = null;
 
@@ -325,6 +424,7 @@ function restoreProjectState() {
       updateAllStructureDimensions();
       updateAllMeasurementLengths();
       renderAnnotationControls();
+      renderExportSettings();
       applyPreviewZoom();
       renderCanvas();
       renderStructureList();
@@ -348,7 +448,9 @@ function syncControlsFromState() {
   elements.totalHeight.value = projectState.dimensions.totalHeight;
   elements.totalDepth.value = projectState.dimensions.totalDepth;
   elements.boardThickness.value = projectState.dimensions.boardThickness;
+  setMeasurementOrientation(projectState.measurementOrientation);
   setActiveTool(projectState.activeTool);
+  renderExportSettings();
 }
 
 function refreshAfterStructureChange(structure) {
@@ -476,6 +578,8 @@ function updateAnnotationSettings() {
   projectState.annotationSettings.showStructureDimensions = elements.showStructureDimensions.checked;
   projectState.annotationSettings.showStructureNames = elements.showStructureNames.checked;
   projectState.annotationSettings.showStructureNumbers = elements.showStructureNumbers.checked;
+  projectState.annotationSettings.showMeasurementsInViews = elements.showMeasurementsInViews.checked;
+  projectState.annotationSettings.showFrontImageReference = elements.showFrontImageReference.checked;
   renderCanvas();
   renderStructureList();
   generateAllViews();
@@ -488,6 +592,38 @@ function renderAnnotationControls() {
   elements.showStructureDimensions.checked = projectState.annotationSettings.showStructureDimensions;
   elements.showStructureNames.checked = projectState.annotationSettings.showStructureNames;
   elements.showStructureNumbers.checked = projectState.annotationSettings.showStructureNumbers;
+  elements.showMeasurementsInViews.checked = Boolean(projectState.annotationSettings.showMeasurementsInViews);
+  elements.showFrontImageReference.checked = Boolean(projectState.annotationSettings.showFrontImageReference);
+}
+
+function updateExportSettings() {
+  projectState.exportSettings.includeAnnotated = elements.includeAnnotated.checked;
+  projectState.exportSettings.includeFront = elements.includeFront.checked;
+  projectState.exportSettings.includeSide = elements.includeSide.checked;
+  projectState.exportSettings.includeTop = elements.includeTop.checked;
+  saveProjectState();
+}
+
+function renderExportSettings() {
+  elements.includeAnnotated.checked = projectState.exportSettings.includeAnnotated;
+  elements.includeFront.checked = projectState.exportSettings.includeFront;
+  elements.includeSide.checked = projectState.exportSettings.includeSide;
+  elements.includeTop.checked = projectState.exportSettings.includeTop;
+}
+
+function getSelectedExportViews() {
+  const views = [
+    { key: "includeAnnotated", id: "annotatedCanvas", mode: "image", title: "效果尺寸标注图", canvas: elements.annotatedCanvas },
+    { key: "includeFront", id: "frontCanvas", mode: "front", title: "正视图", canvas: elements.frontCanvas },
+    { key: "includeSide", id: "sideCanvas", mode: "side", title: "侧视图", canvas: elements.sideCanvas },
+    { key: "includeTop", id: "topCanvas", mode: "top", title: "俯视图", canvas: elements.topCanvas }
+  ];
+  return views.filter((view) => projectState.exportSettings[view.key]);
+}
+
+function getExportBaseName(views = getSelectedExportViews()) {
+  if (views.length === 1 && views[0].key === "includeAnnotated") return "效果尺寸标注图";
+  return "结构尺寸说明图";
 }
 
 function calculateScale() {
@@ -612,8 +748,11 @@ function logStructureDebug(structure) {
 }
 
 function calculateMeasurementLength(measurement) {
+  measurement.orientation = measurement.orientation || "free";
   const dxMm = (measurement.endXRatio - measurement.startXRatio) * projectState.dimensions.totalWidth;
   const dyMm = (measurement.endYRatio - measurement.startYRatio) * projectState.dimensions.totalHeight;
+  if (measurement.orientation === "horizontal") return Math.round(Math.abs(dxMm));
+  if (measurement.orientation === "vertical") return Math.round(Math.abs(dyMm));
   return Math.round(Math.sqrt(dxMm * dxMm + dyMm * dyMm));
 }
 
@@ -637,7 +776,14 @@ function formatMeasurementLabel(measurement) {
   const display = getMeasurementDisplayValue(measurement);
   const prefix = display.isManual ? "" : "约 ";
   const name = measurement.name ? `${measurement.name} ` : "";
-  return `${name}${prefix}${formatMeasurementValue(display.valueMm, measurement.unit || projectState.annotationSettings.unit)}`;
+  const orientationTag = getMeasurementOrientationTag(measurement.orientation);
+  return `${name}${orientationTag}${prefix}${formatMeasurementValue(display.valueMm, measurement.unit || projectState.annotationSettings.unit)}`;
+}
+
+function getMeasurementOrientationTag(orientation) {
+  if (orientation === "horizontal") return "H ";
+  if (orientation === "vertical") return "V ";
+  return "";
 }
 
 function getMeasurementPoints(measurement, imageBox) {
@@ -654,7 +800,9 @@ function getMeasurementPoints(measurement, imageBox) {
 function drawMeasurementLine(context, measurement, imageBox, options = {}) {
   if (!measurement.visible) return;
 
-  const points = getMeasurementPoints(measurement, imageBox);
+  const points = options.bounds
+    ? getMeasurementPointsInBounds(measurement, imageBox, options.bounds)
+    : getMeasurementPoints(measurement, imageBox);
   const selected = options.selected || measurement.id === projectState.selectedMeasurementId;
   const dx = points.endX - points.startX;
   const dy = points.endY - points.startY;
@@ -707,14 +855,16 @@ function drawMeasurementHandle(context, x, y) {
   context.stroke();
 }
 
-function createMeasurementFromPoints(startPoint, endPoint) {
+function createMeasurementFromPoints(startPoint, endPoint, orientation = projectState.measurementOrientation) {
   const imageBox = getMainCanvasImageBox();
   const order = projectState.measurements.length + 1;
   const startRatios = getPointRatios(startPoint, imageBox);
   const endRatios = getPointRatios(endPoint, imageBox);
+  const safeOrientation = ["free", "horizontal", "vertical"].includes(orientation) ? orientation : "free";
   const measurement = {
     id: `measurement-${Date.now()}-${order}`,
     name: `尺寸线 ${order}`,
+    orientation: safeOrientation,
     startXRatio: startRatios.xRatio,
     startYRatio: startRatios.yRatio,
     endXRatio: endRatios.xRatio,
@@ -730,9 +880,12 @@ function createMeasurementFromPoints(startPoint, endPoint) {
   return measurement;
 }
 
-function updateMeasurementEndpointFromCanvas(measurement, handle, point) {
+function updateMeasurementEndpointFromCanvas(measurement, handle, point, options = {}) {
   const imageBox = getMainCanvasImageBox();
-  const ratios = getPointRatios(point, imageBox);
+  const dragOrientation = getEndpointDragOrientation(measurement, handle, point, options.shiftKey);
+  const oppositePoint = getMeasurementEndpointPoint(measurement, handle === "start" ? "end" : "start", imageBox);
+  const nextPoint = dragOrientation === "free" ? point : lockPointToOrientation(oppositePoint, point, dragOrientation, imageBox);
+  const ratios = getPointRatios(nextPoint, imageBox);
   const xRatio = ratios.xRatio;
   const yRatio = ratios.yRatio;
   if (handle === "start") {
@@ -745,6 +898,34 @@ function updateMeasurementEndpointFromCanvas(measurement, handle, point) {
   measurement.estimatedValueMm = calculateMeasurementLength(measurement);
 }
 
+function getMeasurementEndpointPoint(measurement, handle, imageBox = getMainCanvasImageBox()) {
+  const points = getMeasurementPoints(measurement, imageBox);
+  if (handle === "start") {
+    return {
+      x: points.startX,
+      y: points.startY,
+      xRatio: measurement.startXRatio,
+      yRatio: measurement.startYRatio
+    };
+  }
+  return {
+    x: points.endX,
+    y: points.endY,
+    xRatio: measurement.endXRatio,
+    yRatio: measurement.endYRatio
+  };
+}
+
+function getEndpointDragOrientation(measurement, handle, point, shiftKey) {
+  if (measurement.orientation === "horizontal" || measurement.orientation === "vertical") {
+    return measurement.orientation;
+  }
+  if (!shiftKey) return "free";
+  const imageBox = getMainCanvasImageBox();
+  const oppositePoint = getMeasurementEndpointPoint(measurement, handle === "start" ? "end" : "start", imageBox);
+  return getAutoLockedOrientation(oppositePoint, point);
+}
+
 function getPointRatios(point, imageBox = getMainCanvasImageBox()) {
   if (Number.isFinite(point.xRatio) && Number.isFinite(point.yRatio)) {
     return { xRatio: point.xRatio, yRatio: point.yRatio };
@@ -753,6 +934,43 @@ function getPointRatios(point, imageBox = getMainCanvasImageBox()) {
     xRatio: clamp((point.x - imageBox.x) / imageBox.width, 0, 1),
     yRatio: clamp((point.y - imageBox.y) / imageBox.height, 0, 1)
   };
+}
+
+function getAutoLockedOrientation(startPoint, endPoint) {
+  const dx = Math.abs(endPoint.x - startPoint.x);
+  const dy = Math.abs(endPoint.y - startPoint.y);
+  return dx >= dy ? "horizontal" : "vertical";
+}
+
+function getDrawingOrientation(startPoint, endPoint, event) {
+  if (event.shiftKey) return getAutoLockedOrientation(startPoint, endPoint);
+  return projectState.measurementOrientation || "free";
+}
+
+function lockPointToOrientation(startPoint, endPoint, orientation, imageBox = getMainCanvasImageBox()) {
+  if (orientation === "horizontal") {
+    const endRatios = getPointRatios(endPoint, imageBox);
+    const startRatios = getPointRatios(startPoint, imageBox);
+    return {
+      x: endPoint.x,
+      y: startPoint.y,
+      xRatio: endRatios.xRatio,
+      yRatio: startRatios.yRatio,
+      snapped: endPoint.snapped
+    };
+  }
+  if (orientation === "vertical") {
+    const endRatios = getPointRatios(endPoint, imageBox);
+    const startRatios = getPointRatios(startPoint, imageBox);
+    return {
+      x: startPoint.x,
+      y: endPoint.y,
+      xRatio: startRatios.xRatio,
+      yRatio: endRatios.yRatio,
+      snapped: endPoint.snapped
+    };
+  }
+  return endPoint;
 }
 
 function findNearestMeasurementEndpoint(point, threshold = 10) {
@@ -885,7 +1103,17 @@ function handleCanvasMouseMove(event) {
   if (projectState.activeTool === "measurement" && interaction.mode !== "measurement-resize") {
     const snappedPoint = event.shiftKey ? point : getSnappedPoint(point);
     interaction.snapHintPoint = snappedPoint.snapped ? snappedPoint : null;
-    interaction.measurementPreviewPoint = interaction.measurementStart ? snappedPoint : null;
+    if (interaction.measurementStart) {
+      interaction.draftMeasurementOrientation = getDrawingOrientation(interaction.measurementStart, snappedPoint, event);
+      interaction.measurementPreviewPoint = lockPointToOrientation(
+        interaction.measurementStart,
+        snappedPoint,
+        interaction.draftMeasurementOrientation
+      );
+    } else {
+      interaction.measurementPreviewPoint = null;
+      interaction.draftMeasurementOrientation = projectState.measurementOrientation || "free";
+    }
     renderCanvas();
   }
 
@@ -896,7 +1124,7 @@ function handleCanvasMouseMove(event) {
   if (interaction.mode === "measurement-resize") {
     const measurement = getSelectedMeasurement();
     if (!measurement) return;
-    updateMeasurementEndpointFromCanvas(measurement, interaction.activeMeasurementHandle, point);
+    updateMeasurementEndpointFromCanvas(measurement, interaction.activeMeasurementHandle, point, { shiftKey: event.shiftKey });
     renderCanvas();
     renderMeasurementList();
     renderMeasurementEditor();
@@ -968,22 +1196,27 @@ function handleMeasurementMouseDown(point, event) {
   if (!interaction.measurementStart) {
     interaction.measurementStart = activePoint;
     interaction.measurementPreviewPoint = null;
+    interaction.draftMeasurementOrientation = projectState.measurementOrientation || "free";
     renderCanvas();
     return;
   }
 
+  const orientation = getDrawingOrientation(interaction.measurementStart, activePoint, event);
+  const endPoint = lockPointToOrientation(interaction.measurementStart, activePoint, orientation);
+
   const distance = Math.sqrt(
-    (activePoint.x - interaction.measurementStart.x) ** 2
-    + (activePoint.y - interaction.measurementStart.y) ** 2
+    (endPoint.x - interaction.measurementStart.x) ** 2
+    + (endPoint.y - interaction.measurementStart.y) ** 2
   );
   if (distance < 8) return;
 
-  const measurement = createMeasurementFromPoints(interaction.measurementStart, activePoint);
+  const measurement = createMeasurementFromPoints(interaction.measurementStart, endPoint, orientation);
   projectState.measurements.push(measurement);
   projectState.selectedMeasurementId = measurement.id;
   projectState.selectedStructureId = null;
   interaction.measurementStart = null;
   interaction.measurementPreviewPoint = null;
+  interaction.draftMeasurementOrientation = projectState.measurementOrientation || "free";
   selectMeasurement(measurement.id);
 }
 
@@ -1086,7 +1319,12 @@ function renderCanvas() {
   }
 
   if (interaction.measurementStart && interaction.measurementPreviewPoint) {
-    drawDraftMeasurementLine(mainContext, interaction.measurementStart, interaction.measurementPreviewPoint);
+    drawDraftMeasurementLine(
+      mainContext,
+      interaction.measurementStart,
+      interaction.measurementPreviewPoint,
+      interaction.draftMeasurementOrientation
+    );
   }
 
   if (projectState.activeTool === "measurement") {
@@ -1098,7 +1336,7 @@ function renderCanvas() {
   }
 }
 
-function drawDraftMeasurementLine(context, startPoint, endPoint) {
+function drawDraftMeasurementLine(context, startPoint, endPoint, orientation = "free") {
   context.save();
   context.strokeStyle = "rgba(204, 51, 68, 0.75)";
   context.lineWidth = 2;
@@ -1109,6 +1347,19 @@ function drawDraftMeasurementLine(context, startPoint, endPoint) {
   context.stroke();
   context.setLineDash([]);
   drawMeasurementHandle(context, endPoint.x, endPoint.y);
+  if (orientation === "horizontal" || orientation === "vertical") {
+    const label = orientation === "horizontal" ? "已锁定水平" : "已锁定垂直";
+    const midX = (startPoint.x + endPoint.x) / 2;
+    const midY = (startPoint.y + endPoint.y) / 2;
+    context.font = "12px Microsoft YaHei, Arial";
+    const width = context.measureText(label).width + 12;
+    context.fillStyle = "rgba(255,255,255,0.9)";
+    context.fillRect(midX - width / 2, midY - 30, width, 20);
+    context.strokeStyle = "rgba(204,51,68,0.35)";
+    context.strokeRect(midX - width / 2, midY - 30, width, 20);
+    context.fillStyle = "#cc3344";
+    context.fillText(label, midX - width / 2 + 6, midY - 15);
+  }
   context.restore();
 }
 
@@ -1365,6 +1616,7 @@ function clearStructures() {
   projectState.selectedMeasurementId = null;
   interaction.measurementStart = null;
   interaction.measurementPreviewPoint = null;
+  interaction.draftMeasurementOrientation = projectState.measurementOrientation || "free";
   interaction.snapHintPoint = null;
   renderCanvas();
   renderStructureList();
@@ -1392,14 +1644,23 @@ function clearProject() {
   projectState.annotationSettings = {
     unit: "mm",
     displayFormat: "编号 + 名称 + 尺寸",
-    showTotalDimensions: true,
+    showTotalDimensions: false,
     showStructureDimensions: true,
     showStructureNames: true,
-    showStructureNumbers: true
+    showStructureNumbers: true,
+    showMeasurementsInViews: false,
+    showFrontImageReference: false
+  };
+  projectState.exportSettings = {
+    includeAnnotated: true,
+    includeFront: false,
+    includeSide: false,
+    includeTop: false
   };
   projectState.structures = [];
   projectState.measurements = [];
   projectState.activeTool = "structure";
+  projectState.measurementOrientation = "free";
   projectState.selectedStructureId = null;
   projectState.selectedMeasurementId = null;
   imageElement.removeAttribute("src");
@@ -1411,6 +1672,8 @@ function clearProject() {
   elements.totalDepth.value = 400;
   elements.boardThickness.value = 5;
   renderAnnotationControls();
+  renderExportSettings();
+  setMeasurementOrientation("free");
   setActiveTool("structure");
   resizeMainCanvas();
   renderCanvas();
@@ -1425,6 +1688,7 @@ function handleKeyDown(event) {
   if (event.key === "Escape" && interaction.measurementStart) {
     interaction.measurementStart = null;
     interaction.measurementPreviewPoint = null;
+    interaction.draftMeasurementOrientation = projectState.measurementOrientation || "free";
     interaction.snapHintPoint = null;
     renderCanvas();
     return;
@@ -1551,6 +1815,7 @@ function generateAllViews() {
 
 function updateAllMeasurementLengths() {
   projectState.measurements.forEach((measurement) => {
+    measurement.orientation = measurement.orientation || "free";
     measurement.estimatedValueMm = calculateMeasurementLength(measurement);
   });
 }
@@ -1558,7 +1823,7 @@ function updateAllMeasurementLengths() {
 function generateAnnotatedImage() {
   const canvas = elements.annotatedCanvas;
   const context = canvas.getContext("2d");
-  clearOutputCanvas(context, canvas, "标注后的原图");
+  clearOutputCanvas(context, canvas, "效果尺寸标注图");
 
   if (!projectState.image.src) {
     drawEmptyOutput(context, canvas, "上传图片后生成标注原图");
@@ -1568,8 +1833,7 @@ function generateAnnotatedImage() {
   const box = getFitBox(canvas.width, canvas.height, projectState.image.naturalWidth, projectState.image.naturalHeight, 54);
   context.drawImage(imageElement, box.x, box.y, box.width, box.height);
   if (projectState.annotationSettings.showTotalDimensions) {
-    drawDimensionLine(context, box.x, box.y - 22, box.x + box.width, box.y - 22, formatDimension(projectState.dimensions.totalWidth));
-    drawVerticalDimension(context, box.x - 24, box.y, box.x - 24, box.y + box.height, formatDimension(projectState.dimensions.totalHeight));
+    drawReferenceFrame(context, box, formatDimension(projectState.dimensions.totalWidth), formatDimension(projectState.dimensions.totalHeight), { subtle: true });
   }
 
   getVisibleStructures().forEach((structure, index) => {
@@ -1586,21 +1850,137 @@ function generateFrontView() {
   const context = canvas.getContext("2d");
   clearOutputCanvas(context, canvas, "正视图");
 
-  const box = getDrawingBox(canvas.width, canvas.height, projectState.dimensions.totalWidth, projectState.dimensions.totalHeight);
-  drawReferenceFrame(context, box, formatDimension(projectState.dimensions.totalWidth), formatDimension(projectState.dimensions.totalHeight));
+  const referenceBox = getDrawingBox(canvas.width, canvas.height, projectState.dimensions.totalWidth, projectState.dimensions.totalHeight);
+  if (projectState.annotationSettings.showTotalDimensions) {
+    drawReferenceFrame(context, referenceBox, formatDimension(projectState.dimensions.totalWidth), formatDimension(projectState.dimensions.totalHeight), { subtle: true });
+  }
 
-  if (!getVisibleStructures().length) {
-    drawEmptyOutput(context, canvas, "请先在原图中框选结构区域，再生成视图。");
+  const structures = getVisibleStructures();
+  if (!structures.length) {
+    if (projectState.image.src && projectState.annotationSettings.showFrontImageReference === true) {
+      context.save();
+      context.globalAlpha = 0.22;
+      context.drawImage(imageElement, referenceBox.x, referenceBox.y, referenceBox.width, referenceBox.height);
+      context.restore();
+    }
+    if (projectState.image.src) {
+      if (projectState.annotationSettings.showTotalDimensions) {
+        drawReferenceFrame(context, referenceBox, formatDimension(projectState.dimensions.totalWidth), formatDimension(projectState.dimensions.totalHeight), { subtle: true });
+      }
+      drawViewNotice(context, canvas, "当前为辅助正视图，框选结构后显示结构线框。");
+      drawViewFooterNote(context, canvas, "辅助正视图：不复刻原图，完整尺寸请查看效果尺寸标注图。");
+    } else {
+      drawEmptyOutput(context, canvas, "上传图片后显示正视参考图。");
+    }
     return;
   }
 
-  getVisibleStructures().forEach((structure, index) => {
-    const rect = getRectFromRatios(structure, box);
+  const showMeasurements = projectState.annotationSettings.showMeasurementsInViews;
+  const measurements = showMeasurements ? getVisibleMeasurements() : [];
+  const contentBounds = getFrontViewContentBounds(structures, measurements);
+  const contentBox = getFrontViewContentBox(canvas, contentBounds);
+
+  if (projectState.image.src && projectState.annotationSettings.showFrontImageReference === true) {
+    drawFrontImageReference(context, contentBox, contentBounds);
+  }
+
+  structures.forEach((structure, index) => {
+    const rect = getRectFromRatiosInBounds(structure, contentBox, contentBounds);
     drawOutputStructure(context, rect, structure, index + 1);
   });
-  getVisibleMeasurements().forEach((measurement) => {
-    drawMeasurementLine(context, measurement, box, { handles: false });
+  measurements.forEach((measurement) => {
+    drawMeasurementLine(context, measurement, contentBox, { handles: false, bounds: contentBounds });
   });
+  drawViewFooterNote(context, canvas, showMeasurements
+    ? "结构正视图：已显示尺寸线；如标注拥挤，可关闭“三视图显示尺寸线”。"
+    : "辅助结构视图：默认仅显示框选结构，不复刻原图。完整尺寸请查看效果尺寸标注图。");
+}
+
+function drawFrontImageReference(context, contentBox, contentBounds) {
+  if (!projectState.image.src) return;
+  const sourceX = contentBounds.x * imageElement.naturalWidth;
+  const sourceY = contentBounds.y * imageElement.naturalHeight;
+  const sourceWidth = contentBounds.width * imageElement.naturalWidth;
+  const sourceHeight = contentBounds.height * imageElement.naturalHeight;
+  context.save();
+  context.globalAlpha = 0.22;
+  context.drawImage(imageElement, sourceX, sourceY, sourceWidth, sourceHeight, contentBox.x, contentBox.y, contentBox.width, contentBox.height);
+  context.restore();
+}
+
+function getFrontViewContentBounds(structures, measurements = []) {
+  const points = [];
+  structures.forEach((structure) => {
+    normalizeStructureRatiosIfNeeded(structure);
+    points.push(
+      { x: structure.xRatio, y: structure.yRatio },
+      { x: structure.xRatio + structure.widthRatio, y: structure.yRatio + structure.heightRatio }
+    );
+  });
+  measurements.forEach((measurement) => {
+    points.push(
+      { x: measurement.startXRatio, y: measurement.startYRatio },
+      { x: measurement.endXRatio, y: measurement.endYRatio }
+    );
+  });
+
+  const minX = Math.min(...points.map((point) => point.x));
+  const minY = Math.min(...points.map((point) => point.y));
+  const maxX = Math.max(...points.map((point) => point.x));
+  const maxY = Math.max(...points.map((point) => point.y));
+  const pad = 0.06;
+  const x = clamp(minX - pad, 0, 1);
+  const y = clamp(minY - pad, 0, 1);
+  const right = clamp(maxX + pad, 0, 1);
+  const bottom = clamp(maxY + pad, 0, 1);
+  return {
+    x,
+    y,
+    width: Math.max(0.08, right - x),
+    height: Math.max(0.08, bottom - y)
+  };
+}
+
+function getFrontViewContentBox(canvas, bounds) {
+  const area = {
+    x: 58,
+    y: 82,
+    width: canvas.width - 116,
+    height: canvas.height - 132
+  };
+  const realWidth = Math.max(1, bounds.width * projectState.dimensions.totalWidth);
+  const realHeight = Math.max(1, bounds.height * projectState.dimensions.totalHeight);
+  return fitRectIntoBox(realWidth, realHeight, area);
+}
+
+function getFrontSvgContentBox(drawing, bounds) {
+  const realWidth = Math.max(1, bounds.width * projectState.dimensions.totalWidth);
+  const realHeight = Math.max(1, bounds.height * projectState.dimensions.totalHeight);
+  return fitRectIntoBox(realWidth, realHeight, {
+    x: drawing.x + 8,
+    y: drawing.y + 8,
+    width: drawing.w - 16,
+    height: drawing.h - 16
+  });
+}
+
+function getRectFromRatiosInBounds(structure, targetBox, bounds) {
+  normalizeStructureRatiosIfNeeded(structure);
+  return {
+    x: targetBox.x + ((structure.xRatio - bounds.x) / bounds.width) * targetBox.width,
+    y: targetBox.y + ((structure.yRatio - bounds.y) / bounds.height) * targetBox.height,
+    width: (structure.widthRatio / bounds.width) * targetBox.width,
+    height: (structure.heightRatio / bounds.height) * targetBox.height
+  };
+}
+
+function getMeasurementPointsInBounds(measurement, targetBox, bounds) {
+  return {
+    startX: targetBox.x + ((measurement.startXRatio - bounds.x) / bounds.width) * targetBox.width,
+    startY: targetBox.y + ((measurement.startYRatio - bounds.y) / bounds.height) * targetBox.height,
+    endX: targetBox.x + ((measurement.endXRatio - bounds.x) / bounds.width) * targetBox.width,
+    endY: targetBox.y + ((measurement.endYRatio - bounds.y) / bounds.height) * targetBox.height
+  };
 }
 
 function generateSideView() {
@@ -1609,11 +1989,14 @@ function generateSideView() {
   clearOutputCanvas(context, canvas, "侧视图");
 
   const box = getDrawingBox(canvas.width, canvas.height, projectState.dimensions.totalDepth, projectState.dimensions.totalHeight);
-  drawReferenceFrame(context, box, formatDimension(projectState.dimensions.totalDepth), formatDimension(projectState.dimensions.totalHeight));
+  if (projectState.annotationSettings.showTotalDimensions) {
+    drawReferenceFrame(context, box, formatDimension(projectState.dimensions.totalDepth), formatDimension(projectState.dimensions.totalHeight));
+  }
 
   const structures = getVisibleStructures();
   if (!structures.length) {
-    drawEmptyOutput(context, canvas, "请先在原图中框选结构区域，再生成视图。");
+    drawViewNotice(context, canvas, "当前为总尺寸参考，不代表具体结构。");
+    drawViewFooterNote(context, canvas, "总尺寸参考视图：当前仅显示高 × 深范围，不代表具体结构。");
     return;
   }
 
@@ -1621,6 +2004,7 @@ function generateSideView() {
     const rect = getSideViewRect(structure, box);
     drawOutputStructure(context, rect, structure, index + 1, { dashed: isDecorativeStructure(structure) });
   });
+  drawViewFooterNote(context, canvas, "侧视示意图：基于结构类型和总深度参数生成，无法判断的结构以示意结构显示。");
 }
 
 function generateTopView() {
@@ -1629,11 +2013,14 @@ function generateTopView() {
   clearOutputCanvas(context, canvas, "俯视图");
 
   const box = getDrawingBox(canvas.width, canvas.height, projectState.dimensions.totalWidth, projectState.dimensions.totalDepth);
-  drawReferenceFrame(context, box, formatDimension(projectState.dimensions.totalWidth), formatDimension(projectState.dimensions.totalDepth));
+  if (projectState.annotationSettings.showTotalDimensions) {
+    drawReferenceFrame(context, box, formatDimension(projectState.dimensions.totalWidth), formatDimension(projectState.dimensions.totalDepth));
+  }
 
   const structures = getVisibleStructures();
   if (!structures.length) {
-    drawEmptyOutput(context, canvas, "请先在原图中框选结构区域，再生成视图。");
+    drawViewNotice(context, canvas, "当前为总尺寸参考，不代表具体结构。");
+    drawViewFooterNote(context, canvas, "总尺寸参考视图：当前仅显示宽 × 深范围，不代表具体结构。");
     return;
   }
 
@@ -1641,6 +2028,7 @@ function generateTopView() {
     const rect = getTopViewRect(structure, box);
     drawOutputStructure(context, rect, structure, index + 1, { dashed: isDecorativeStructure(structure) });
   });
+  drawViewFooterNote(context, canvas, "俯视示意图：基于结构类型和总深度参数生成，无法判断的结构以示意结构显示。");
 }
 
 function clearOutputCanvas(context, canvas, title) {
@@ -1663,17 +2051,47 @@ function drawEmptyOutput(context, canvas, text) {
   context.textAlign = "start";
 }
 
-function drawReferenceFrame(context, box, widthText, heightText) {
+function drawViewNotice(context, canvas, text) {
   context.save();
-  context.strokeStyle = "#b8c0cc";
-  context.fillStyle = "#7b8794";
-  context.lineWidth = 1.5;
+  context.font = "700 13px Microsoft YaHei, Arial";
+  const width = Math.min(canvas.width - 44, context.measureText(text).width + 24);
+  const x = (canvas.width - width) / 2;
+  const y = 66;
+  context.fillStyle = "rgba(255, 255, 255, 0.92)";
+  context.fillRect(x, y, width, 28);
+  context.strokeStyle = "#d8dee6";
+  context.strokeRect(x, y, width, 28);
+  context.fillStyle = "#475569";
+  context.textAlign = "center";
+  context.fillText(text, canvas.width / 2, y + 18);
+  context.restore();
+}
+
+function drawViewFooterNote(context, canvas, text) {
+  context.save();
+  context.fillStyle = "rgba(248, 250, 252, 0.94)";
+  context.fillRect(18, canvas.height - 36, canvas.width - 36, 24);
+  context.strokeStyle = "#d8dee6";
+  context.strokeRect(18, canvas.height - 36, canvas.width - 36, 24);
+  context.fillStyle = "#64748b";
+  context.font = "12px Microsoft YaHei, Arial";
+  context.textAlign = "center";
+  context.fillText(text, canvas.width / 2, canvas.height - 20);
+  context.restore();
+}
+
+function drawReferenceFrame(context, box, widthText, heightText, options = {}) {
+  context.save();
+  const subtle = options.subtle;
+  context.strokeStyle = subtle ? "rgba(184, 192, 204, 0.32)" : "#b8c0cc";
+  context.fillStyle = subtle ? "rgba(123, 135, 148, 0.48)" : "#7b8794";
+  context.lineWidth = subtle ? 1 : 1.5;
   context.setLineDash([8, 6]);
   context.strokeRect(box.x, box.y, box.width, box.height);
   context.setLineDash([]);
   context.font = "12px Microsoft YaHei, Arial";
   context.fillText("总尺寸参考框", box.x + 10, box.y + 18);
-  if (projectState.annotationSettings.showTotalDimensions) {
+  if (projectState.annotationSettings.showTotalDimensions && !subtle) {
     drawDimensionLine(context, box.x, box.y + box.height + 26, box.x + box.width, box.y + box.height + 26, widthText);
     drawVerticalDimension(context, box.x - 28, box.y, box.x - 28, box.y + box.height, heightText);
   }
@@ -1924,8 +2342,14 @@ function applyPreviewZoom() {
 function fitPreviewToWidth() {
   const viewport = elements.resultsGrid.parentElement;
   if (!viewport) return;
-  const targetScale = (viewport.clientWidth - 28) / 1460;
+  const targetScale = (viewport.clientWidth - 28) / elements.resultsGrid.offsetWidth;
   setPreviewScale(targetScale);
+}
+
+function toggleAuxiliaryViews() {
+  const hidden = elements.resultsGrid.classList.toggle("aux-views-hidden");
+  elements.toggleAuxViewsBtn.textContent = hidden ? "显示辅助三视图" : "隐藏辅助三视图";
+  applyPreviewZoom();
 }
 
 function openPreviewModal(canvasId) {
@@ -1942,79 +2366,215 @@ function closePreviewModal() {
   elements.previewModalImage.removeAttribute("src");
 }
 
-function exportPNG() {
+function buildPNGExportCanvas() {
   generateAllViews();
+  const selectedViews = getSelectedExportViews();
+  if (!selectedViews.length) return null;
+  const layout = getExportCanvasLayout(selectedViews.length);
   const exportCanvas = document.createElement("canvas");
-  exportCanvas.width = 1440;
-  exportCanvas.height = 1060;
+  exportCanvas.width = layout.width;
+  exportCanvas.height = layout.height;
   const context = exportCanvas.getContext("2d");
   context.fillStyle = "#ffffff";
   context.fillRect(0, 0, exportCanvas.width, exportCanvas.height);
   context.fillStyle = "#1f2933";
   context.font = "700 26px Microsoft YaHei, Arial";
-  context.fillText("广告物料结构尺寸标注图", 36, 44);
+  context.fillText(getExportBaseName(selectedViews), 36, 44);
   context.font = "14px Microsoft YaHei, Arial";
   context.fillStyle = "#64748b";
   context.fillText(getParameterSummary(), 36, 72);
 
-  const views = [elements.annotatedCanvas, elements.frontCanvas, elements.sideCanvas, elements.topCanvas];
-  const positions = [
-    [36, 96],
-    [734, 96],
-    [36, 574],
-    [734, 574]
-  ];
-  views.forEach((canvas, index) => {
-    context.drawImage(canvas, positions[index][0], positions[index][1], 670, 430);
+  selectedViews.forEach((view, index) => {
+    const slot = layout.slots[index];
+    drawExportCanvasView(context, view, slot);
   });
+  return exportCanvas;
+}
 
-  downloadDataUrl(exportCanvas.toDataURL("image/png"), "广告物料结构尺寸标注图.png");
+function getExportCanvasLayout(count) {
+  if (count === 1) {
+    return {
+      width: 1440,
+      height: 960,
+      slots: [{ x: 80, y: 104, width: 1280, height: 800 }]
+    };
+  }
+  if (count === 2) {
+    return {
+      width: 1440,
+      height: 760,
+      slots: [
+        { x: 36, y: 104, width: 670, height: 560 },
+        { x: 734, y: 104, width: 670, height: 560 }
+      ]
+    };
+  }
+  return {
+    width: 1440,
+    height: 1060,
+    slots: [
+      { x: 36, y: 96, width: 670, height: 430 },
+      { x: 734, y: 96, width: 670, height: 430 },
+      { x: 36, y: 574, width: 670, height: 430 },
+      { x: 734, y: 574, width: 670, height: 430 }
+    ]
+  };
+}
+
+function drawExportCanvasView(context, view, slot) {
+  context.save();
+  context.fillStyle = "#f8fafc";
+  context.strokeStyle = "#d8dee6";
+  context.lineWidth = 1;
+  context.fillRect(slot.x, slot.y, slot.width, slot.height);
+  context.strokeRect(slot.x, slot.y, slot.width, slot.height);
+  context.fillStyle = "#1f2933";
+  context.font = "700 16px Microsoft YaHei, Arial";
+  context.fillText(view.title, slot.x + 14, slot.y + 24);
+
+  const imageBox = fitRectIntoBox(view.canvas.width, view.canvas.height, {
+    x: slot.x + 14,
+    y: slot.y + 40,
+    width: slot.width - 28,
+    height: slot.height - 54
+  });
+  context.drawImage(view.canvas, imageBox.x, imageBox.y, imageBox.width, imageBox.height);
+  context.restore();
+}
+
+function fitRectIntoBox(sourceWidth, sourceHeight, box) {
+  const ratio = sourceWidth / sourceHeight;
+  let width = box.width;
+  let height = width / ratio;
+  if (height > box.height) {
+    height = box.height;
+    width = height * ratio;
+  }
+  return {
+    x: box.x + (box.width - width) / 2,
+    y: box.y + (box.height - height) / 2,
+    width,
+    height
+  };
+}
+
+function exportPNG() {
+  openPngExportModal();
+}
+
+function openPngExportModal() {
+  try {
+    const exportCanvas = buildPNGExportCanvas();
+    if (!exportCanvas) {
+      alert("请至少选择一个导出内容");
+      return;
+    }
+    const dataUrl = exportCanvas.toDataURL("image/png");
+    const filename = `${getExportBaseName()}-${new Date().toISOString().slice(0, 10)}.png`;
+    currentPngExportDataUrl = dataUrl;
+    currentPngExportFilename = filename;
+    elements.pngExportPreview.src = dataUrl;
+    elements.downloadPngLink.href = "#";
+    elements.downloadPngLink.download = filename;
+    elements.pngDownloadStatus.textContent = "PNG 已生成，点击下载后会保存到浏览器默认下载文件夹。";
+    elements.pngExportModal.hidden = false;
+  } catch (error) {
+    console.error("PNG 导出预览生成失败", error);
+    alert("PNG 导出预览生成失败，请确认图片已加载完成后再重试。");
+  }
+}
+
+function handlePngDownloadClick(event) {
+  event.preventDefault();
+  if (!currentPngExportDataUrl) {
+    alert("请先重新生成 PNG");
+    return;
+  }
+  try {
+    const blob = dataUrlToBlob(currentPngExportDataUrl);
+    downloadBlob(blob, currentPngExportFilename || "效果尺寸标注图.png");
+    elements.pngDownloadStatus.textContent = "已触发下载，请查看浏览器下载记录或系统 Downloads 文件夹。如果没有自动下载，请右键下方预览图，选择“图片另存为”。";
+  } catch (error) {
+    console.error("PNG Blob 下载失败", error);
+    elements.pngDownloadStatus.textContent = "下载触发失败。如果没有自动下载，请右键下方预览图，选择“图片另存为”。";
+  }
+}
+
+function dataUrlToBlob(dataUrl) {
+  const parts = dataUrl.split(",");
+  const mimeMatch = parts[0].match(/:(.*?);/);
+  const mime = mimeMatch ? mimeMatch[1] : "image/png";
+  const binary = atob(parts[1]);
+  const length = binary.length;
+  const array = new Uint8Array(length);
+  for (let i = 0; i < length; i += 1) {
+    array[i] = binary.charCodeAt(i);
+  }
+  return new Blob([array], { type: mime });
+}
+
+function closePngExportModal() {
+  elements.pngExportModal.hidden = true;
+  currentPngExportDataUrl = "";
+  currentPngExportFilename = "";
+  elements.pngExportPreview.removeAttribute("src");
+  elements.downloadPngLink.href = "#";
+  elements.pngDownloadStatus.textContent = "";
 }
 
 function exportSVG() {
   const svg = buildExportSVG();
+  if (!svg) {
+    alert("请至少选择一个导出内容");
+    return;
+  }
   const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
-  downloadBlob(blob, "广告物料结构尺寸标注图.svg");
+  downloadBlob(blob, `${getExportBaseName()}.svg`);
 }
 
 function exportPDF() {
   generateAllViews();
+  const selectedViews = getSelectedExportViews();
+  if (!selectedViews.length) {
+    alert("请至少选择一个导出内容");
+    return;
+  }
   const printWindow = window.open("", "_blank");
   if (!printWindow) {
     alert("浏览器阻止了打印窗口，请允许弹窗后重试。");
     return;
   }
 
-  const imageUrls = [
-    elements.annotatedCanvas.toDataURL("image/png"),
-    elements.frontCanvas.toDataURL("image/png"),
-    elements.sideCanvas.toDataURL("image/png"),
-    elements.topCanvas.toDataURL("image/png")
-  ];
+  const imageUrls = selectedViews.map((view) => view.canvas.toDataURL("image/png"));
+  const gridClass = selectedViews.length === 1 ? "single" : selectedViews.length === 2 ? "two" : "grid";
+  const title = getExportBaseName(selectedViews);
 
   printWindow.document.write(`
     <!doctype html>
     <html lang="zh-CN">
       <head>
         <meta charset="UTF-8" />
-        <title>广告物料结构尺寸标注图</title>
+        <title>${escapeHTML(title)}</title>
         <style>
           body { margin: 24px; font-family: "Microsoft YaHei", Arial, sans-serif; color: #1f2933; }
           h1 { margin: 0 0 8px; font-size: 24px; }
           p { margin: 0 0 18px; color: #64748b; }
           .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+          .grid.single { grid-template-columns: 1fr; }
+          .grid.two { grid-template-columns: 1fr 1fr; }
           .card { border: 1px solid #d8dee6; padding: 10px; break-inside: avoid; }
           .card h2 { margin: 0 0 8px; font-size: 15px; }
           img { width: 100%; display: block; }
+          .single .card { max-width: 980px; margin: 0 auto; }
           @media print { body { margin: 12mm; } }
         </style>
       </head>
       <body>
-        <h1>广告物料结构尺寸标注图</h1>
+        <h1>${escapeHTML(title)}</h1>
         <p>${escapeHTML(getParameterSummary())}</p>
-        <div class="grid">
-          ${["标注后的原图", "正视图", "侧视图", "俯视图"].map((title, index) => `
-            <section class="card"><h2>${title}</h2><img src="${imageUrls[index]}" /></section>
+        <div class="grid ${gridClass}">
+          ${selectedViews.map((view, index) => `
+            <section class="card"><h2>${escapeHTML(view.title)}</h2><img src="${imageUrls[index]}" /></section>
           `).join("")}
         </div>
       </body>
@@ -2026,19 +2586,25 @@ function exportPDF() {
 }
 
 function buildExportSVG() {
-  const width = 1440;
-  const height = 1060;
-  const viewBoxes = [
-    { title: "标注后的原图", x: 36, y: 96, w: 670, h: 430, mode: "image" },
-    { title: "正视图", x: 734, y: 96, w: 670, h: 430, mode: "front" },
-    { title: "侧视图", x: 36, y: 574, w: 670, h: 430, mode: "side" },
-    { title: "俯视图", x: 734, y: 574, w: 670, h: 430, mode: "top" }
-  ];
+  const selectedViews = getSelectedExportViews();
+  if (!selectedViews.length) return "";
+  const layout = getExportCanvasLayout(selectedViews.length);
+  const viewBoxes = selectedViews.map((view, index) => {
+    const slot = layout.slots[index];
+    return {
+      title: view.title,
+      x: slot.x,
+      y: slot.y,
+      w: slot.width,
+      h: slot.height,
+      mode: view.mode
+    };
+  });
 
   return `
-<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
+<svg xmlns="http://www.w3.org/2000/svg" width="${layout.width}" height="${layout.height}" viewBox="0 0 ${layout.width} ${layout.height}">
   <rect width="100%" height="100%" fill="#ffffff"/>
-  <text x="36" y="44" font-size="26" font-weight="700" fill="#1f2933">广告物料结构尺寸标注图</text>
+  <text x="36" y="44" font-size="26" font-weight="700" fill="#1f2933">${escapeXML(getExportBaseName(selectedViews))}</text>
   <text x="36" y="72" font-size="14" fill="#64748b">${escapeXML(getParameterSummary())}</text>
   ${viewBoxes.map(buildSvgView).join("")}
 </svg>`.trim();
@@ -2047,20 +2613,24 @@ function buildExportSVG() {
 function buildSvgView(view) {
   const drawing = getSvgDrawingArea(view);
   const structures = getVisibleStructures();
+  const isFrontStructureView = view.mode === "front" && structures.length;
   const horizontalDimension = view.mode === "side"
     ? formatDimension(projectState.dimensions.totalDepth)
     : formatDimension(projectState.dimensions.totalWidth);
   const verticalDimension = view.mode === "top"
     ? formatDimension(projectState.dimensions.totalDepth)
     : formatDimension(projectState.dimensions.totalHeight);
+  const referenceStroke = isFrontStructureView ? "rgba(184,192,204,0.32)" : "#b8c0cc";
+  const referenceText = isFrontStructureView ? "rgba(123,135,148,0.48)" : "#7b8794";
+  const showReferenceFrame = projectState.annotationSettings.showTotalDimensions;
   let body = `
     <rect x="${view.x}" y="${view.y}" width="${view.w}" height="${view.h}" fill="#f8fafc" stroke="#d8dee6"/>
     <text x="${view.x + 18}" y="${view.y + 30}" font-size="18" font-weight="700" fill="#1f2933">${view.title}</text>
     <text x="${view.x + 18}" y="${view.y + 52}" font-size="12" fill="#64748b">物料：${escapeXML(projectState.materialType)}  单位：${escapeXML(projectState.annotationSettings.unit)}</text>
-    <rect x="${drawing.x}" y="${drawing.y}" width="${drawing.w}" height="${drawing.h}" fill="#ffffff" stroke="#b8c0cc" stroke-width="1.5" stroke-dasharray="8 6"/>
-    <text x="${drawing.x + 10}" y="${drawing.y + 18}" font-size="12" fill="#7b8794">总尺寸参考框</text>
-    ${projectState.annotationSettings.showTotalDimensions ? svgDimensionLine(drawing.x, drawing.y + drawing.h + 24, drawing.x + drawing.w, drawing.y + drawing.h + 24, horizontalDimension) : ""}
-    ${projectState.annotationSettings.showTotalDimensions ? svgVerticalDimensionLine(drawing.x - 24, drawing.y, drawing.x - 24, drawing.y + drawing.h, verticalDimension) : ""}
+    ${showReferenceFrame ? `<rect x="${drawing.x}" y="${drawing.y}" width="${drawing.w}" height="${drawing.h}" fill="none" stroke="${referenceStroke}" stroke-width="${isFrontStructureView ? 1 : 1.5}" stroke-dasharray="8 6"/>
+    <text x="${drawing.x + 10}" y="${drawing.y + 18}" font-size="12" fill="${referenceText}">总尺寸参考框</text>` : ""}
+    ${showReferenceFrame && !isFrontStructureView ? svgDimensionLine(drawing.x, drawing.y + drawing.h + 24, drawing.x + drawing.w, drawing.y + drawing.h + 24, horizontalDimension) : ""}
+    ${showReferenceFrame && !isFrontStructureView ? svgVerticalDimensionLine(drawing.x - 24, drawing.y, drawing.x - 24, drawing.y + drawing.h, verticalDimension) : ""}
   `;
 
   if (!structures.length) {
@@ -2068,12 +2638,26 @@ function buildSvgView(view) {
     return `<g>${body}</g>`;
   }
 
-  if (view.mode === "front" || view.mode === "image") {
+  if (view.mode === "image") {
     body += structures.map((structure, index) => {
       const rect = getRectFromRatios(structure, drawing);
       return svgStructure(rect.x, rect.y, rect.width, rect.height, structure, index + 1);
     }).join("");
     body += getVisibleMeasurements().map((measurement) => svgMeasurementLine(measurement, drawing)).join("");
+  }
+
+  if (view.mode === "front") {
+    const showMeasurements = projectState.annotationSettings.showMeasurementsInViews;
+    const measurements = showMeasurements ? getVisibleMeasurements() : [];
+    const bounds = getFrontViewContentBounds(structures, measurements);
+    const contentBox = getFrontSvgContentBox(drawing, bounds);
+    body += structures.map((structure, index) => {
+      const rect = getRectFromRatiosInBounds(structure, contentBox, bounds);
+      return svgStructure(rect.x, rect.y, rect.width, rect.height, structure, index + 1);
+    }).join("");
+    if (showMeasurements) {
+      body += measurements.map((measurement) => svgMeasurementLine(measurement, contentBox, bounds)).join("");
+    }
   }
 
   if (view.mode === "side") {
@@ -2112,8 +2696,10 @@ function svgStructure(x, y, w, h, structure, index) {
   `;
 }
 
-function svgMeasurementLine(measurement, drawing) {
-  const points = getMeasurementPoints(measurement, drawing);
+function svgMeasurementLine(measurement, drawing, bounds = null) {
+  const points = bounds
+    ? getMeasurementPointsInBounds(measurement, drawing, bounds)
+    : getMeasurementPoints(measurement, drawing);
   const dx = points.endX - points.startX;
   const dy = points.endY - points.startY;
   const length = Math.max(1, Math.sqrt(dx * dx + dy * dy));
@@ -2158,15 +2744,22 @@ function downloadDataUrl(dataUrl, filename) {
   const link = document.createElement("a");
   link.href = dataUrl;
   link.download = filename;
+  link.style.display = "none";
+  document.body.appendChild(link);
   link.click();
+  link.remove();
 }
 
 function downloadBlob(blob, filename) {
   const link = document.createElement("a");
   link.href = URL.createObjectURL(blob);
   link.download = filename;
+  link.style.display = "none";
+  document.body.appendChild(link);
   link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 300);
+  const objectUrl = link.href;
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 300);
 }
 
 function escapeHTML(value) {

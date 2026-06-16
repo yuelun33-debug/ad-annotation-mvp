@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>广告物料结构尺寸标注工具 MVP</title>
-    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="style.css?v=5" />
   </head>
   <body>
     <header class="topbar">
@@ -38,6 +38,12 @@
           <button id="toolStructure" type="button" class="is-active" data-tool="structure">结构框选</button>
           <button id="toolMeasurement" type="button" data-tool="measurement">尺寸线标注</button>
           <button id="toolText" type="button" data-tool="text">文字注释</button>
+        </div>
+        <div class="measurement-mode-tabs" aria-label="measurement orientation">
+          <span>尺寸线模式</span>
+          <button id="measurementModeFree" type="button" class="is-active" data-orientation="free">自由</button>
+          <button id="measurementModeHorizontal" type="button" data-orientation="horizontal">水平</button>
+          <button id="measurementModeVertical" type="button" data-orientation="vertical">垂直</button>
         </div>
         <div id="canvasStage" class="canvas-stage">
           <canvas id="mainCanvas" width="960" height="620"></canvas>
@@ -107,8 +113,8 @@
               </select>
             </label>
             <label class="checkbox-line">
-              <input id="showTotalDimensions" type="checkbox" checked />
-              <span>显示总尺寸</span>
+              <input id="showTotalDimensions" type="checkbox" />
+              <span>显示总尺寸参考框</span>
             </label>
             <label class="checkbox-line">
               <input id="showStructureDimensions" type="checkbox" checked />
@@ -122,6 +128,40 @@
               <input id="showStructureNumbers" type="checkbox" checked />
               <span>显示编号</span>
             </label>
+            <label class="checkbox-line">
+              <input id="showMeasurementsInViews" type="checkbox" />
+              <span>三视图显示尺寸线</span>
+            </label>
+            <label class="checkbox-line">
+              <input id="showFrontImageReference" type="checkbox" />
+              <span>正视图显示原图参考底图</span>
+            </label>
+          </div>
+        </section>
+
+        <section class="settings-card">
+          <h2>导出内容</h2>
+          <div id="exportControls" class="annotation-controls">
+            <label class="checkbox-line">
+              <input id="includeAnnotated" type="checkbox" checked />
+              <span>效果尺寸标注图</span>
+            </label>
+            <label class="checkbox-line">
+              <input id="includeFront" type="checkbox" />
+              <span>正视图</span>
+            </label>
+            <label class="checkbox-line">
+              <input id="includeSide" type="checkbox" />
+              <span>侧视图</span>
+            </label>
+            <label class="checkbox-line">
+              <input id="includeTop" type="checkbox" />
+              <span>俯视图</span>
+            </label>
+            <div class="quick-actions">
+              <button id="exportAnnotatedOnlyBtn" type="button">仅导出效果尺寸标注图</button>
+              <button id="exportFullViewsBtn" type="button">导出完整三视图</button>
+            </div>
           </div>
         </section>
 
@@ -205,9 +245,10 @@
       <div class="panel-title">
         <div>
           <h2>生成结果</h2>
-          <p>包含标注原图、正视图、侧视图、俯视图，可导出给工厂沟通。</p>
+          <p>效果尺寸标注图为主输出；正视图、侧视图、俯视图为辅助三视图。</p>
         </div>
         <div class="zoom-controls" aria-label="预览缩放">
+          <button id="toggleAuxViewsBtn" type="button">显示/隐藏辅助三视图</button>
           <button id="zoomOutBtn" type="button">-</button>
           <span id="zoomValue">100%</span>
           <button id="zoomInBtn" type="button">+</button>
@@ -216,34 +257,35 @@
         </div>
       </div>
       <div class="results-viewport">
-      <div id="resultsGrid" class="results-grid">
-        <article class="result-card">
+      <div id="resultsGrid" class="results-grid aux-views-hidden">
+        <article class="result-card primary-result">
           <div class="result-card-head">
-            <h3>标注后的原图</h3>
+            <h3>效果尺寸标注图</h3>
             <button type="button" class="preview-open" data-view="annotatedCanvas">放大查看</button>
           </div>
           <canvas id="annotatedCanvas" width="700" height="480"></canvas>
-          <p class="view-note">基于上传图片和手动框选结构生成</p>
+          <p class="view-note">保持上传原图比例，仅叠加结构框、尺寸线、名称和单位</p>
         </article>
-        <article class="result-card">
+        <div id="auxViewsIntro" class="aux-views-intro">辅助三视图为结构示意，当前不作为生产尺寸依据。</div>
+        <article class="result-card auxiliary-view">
           <div class="result-card-head">
-            <h3>正视图</h3>
+            <h3>正视图（辅助三视图）</h3>
             <button type="button" class="preview-open" data-view="frontCanvas">放大查看</button>
           </div>
           <canvas id="frontCanvas" width="700" height="480"></canvas>
           <p class="view-note">基于原图框选结构的相对位置生成</p>
         </article>
-        <article class="result-card">
+        <article class="result-card auxiliary-view">
           <div class="result-card-head">
-            <h3>侧视图</h3>
+            <h3>侧视图（辅助三视图）</h3>
             <button type="button" class="preview-open" data-view="sideCanvas">放大查看</button>
           </div>
           <canvas id="sideCanvas" width="700" height="480"></canvas>
           <p class="view-note">基于结构类型和深度参数生成示意</p>
         </article>
-        <article class="result-card">
+        <article class="result-card auxiliary-view">
           <div class="result-card-head">
-            <h3>俯视图</h3>
+            <h3>俯视图（辅助三视图）</h3>
             <button type="button" class="preview-open" data-view="topCanvas">放大查看</button>
           </div>
           <canvas id="topCanvas" width="700" height="480"></canvas>
@@ -271,6 +313,26 @@
       </div>
     </div>
 
-    <script src="app.js"></script>
+    <div id="pngExportModal" class="preview-modal" hidden>
+      <div class="preview-dialog export-dialog">
+        <div class="preview-header export-header">
+          <div>
+            <h2>导出 PNG</h2>
+            <p>请确认下方图片无误后下载；如果浏览器没有自动保存，可以右键图片另存为。</p>
+          </div>
+          <div class="export-actions">
+            <button id="regeneratePngBtn" type="button">重新生成</button>
+            <a id="downloadPngLink" class="primary export-download" download="广告物料结构尺寸标注图.png" href="#">下载 PNG</a>
+            <button id="closePngExportModal" type="button">关闭</button>
+          </div>
+        </div>
+        <div id="pngDownloadStatus" class="download-status"></div>
+        <div class="export-preview-wrap">
+          <img id="pngExportPreview" alt="PNG 导出预览" />
+        </div>
+      </div>
+    </div>
+
+    <script src="app.js?v=6"></script>
   </body>
 </html>
